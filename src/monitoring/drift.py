@@ -25,7 +25,7 @@ def calculate_psi(
     is_categorical: bool = False,
     eps: float = 1e-6,
 ) -> float:
-    """Referans ve güncel seri arasındaki Population Stability Index (PSI) değerini hesaplar."""
+    """Calculates the Population Stability Index (PSI) between the reference and current series."""
     ref_clean = reference.dropna()
     cur_clean = current.dropna()
 
@@ -37,7 +37,7 @@ def calculate_psi(
         ref_counts = ref_clean.value_counts().reindex(categories, fill_value=0)
         cur_counts = cur_clean.value_counts().reindex(categories, fill_value=0)
     else:
-        # Referans verisinin yüzdelik dilimlerine (quantile) göre aralıkları belirle
+        # Determine bin intervals based on quantiles of the reference data
         quantiles = np.linspace(0, 100, bins + 1)
         bin_edges = np.unique(np.percentile(ref_clean, quantiles))
         if len(bin_edges) < 2:
@@ -56,7 +56,7 @@ def calculate_psi(
 
 
 def _classify_severity(psi: float, p_value: float | None, alpha: float = 0.05) -> tuple[bool, str]:
-    """PSI ve KS p-değerine göre drift durumunu ve şiddetini sınıflandırır."""
+    """Classifies drift status and severity based on PSI and KS p-value."""
     if psi >= 0.2:
         return True, "high"
     if psi >= 0.1 or (p_value is not None and p_value < alpha):
@@ -71,7 +71,7 @@ def detect_dataset_drift(
     categorical_features: list[str],
     alpha: float = 0.05,
 ) -> dict[str, Any]:
-    """Referans ve güncel veri setleri arasındaki özellik bazlı ve genel drift raporunu üretir."""
+    """Generates a feature-level and overall drift report between the reference and current datasets."""
     results: list[FeatureDriftResult] = []
 
     for col in numerical_features:
@@ -126,14 +126,14 @@ def detect_dataset_drift(
 
 
 if __name__ == "__main__":
-    # Hızlı doğrulama testi
+    # Quick sanity / validation test
     rng = np.random.default_rng(42)
     ref = pd.DataFrame({
         "distance": rng.normal(800, 200, 1000),
         "dep_delay": rng.exponential(15, 1000),
         "carrier": rng.choice(["AA", "DL", "UA"], size=1000, p=[0.4, 0.4, 0.2]),
     })
-    # Kaydırılmış güncel veri simülasyonu
+    # Simulated drifted current data
     cur = pd.DataFrame({
         "distance": rng.normal(805, 200, 500),  # Drift yok
         "dep_delay": rng.exponential(35, 500),  # Yüksek drift
