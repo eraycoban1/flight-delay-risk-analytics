@@ -1,10 +1,10 @@
 """
 streamlit_app.py
 ----------------
-ACARS Flight Delay Risk Radar — Dual-Mode Aviation Intelligence Platform (T-180 Min Horizon).
+ACARS Flight Delay Risk Radar — Multi-Mode Aviation Intelligence Platform (T-180 Min Horizon).
 - 100% Clean Global English Enterprise UI.
 - Synchronized Carrier + Flight Number + Deterministic Tail Telemetry Engine.
-- Balanced, realistic hub congestion profiles across Low / Moderate / High risk regimes.
+- Mode A: Passenger Lookup | Mode B: Ops Radar | Mode C: Statistical Data Drift Monitor.
 """
 
 from datetime import datetime, time, timezone
@@ -16,6 +16,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import shap
 import streamlit as st
+from src.monitoring.drift import detect_dataset_drift
 
 st.set_page_config(
     page_title="Flight Delay Risk Radar | Early Warning System",
@@ -299,9 +300,8 @@ def generate_deterministic_telemetry(airline: str, flight_num: str, flight_date_
     suffixes = suffix_map.get(airline, ["US", "AA"])
     tail_number = f"N{tail_digits}{suffixes[num_val % len(suffixes)]}"
 
-    # Small deterministic jitter (-2.0 to +2.5 mins) so different flight numbers reflect distinct telemetry
     congestion_jitter = ((num_val % 45) - 20) / 10.0
-    turnaround_jitter = float(((num_val // 100) % 3) * 5)  # 0, +5, or +10 mins
+    turnaround_jitter = float(((num_val // 100) % 3) * 5)
 
     return {
         "tail_number": tail_number,
@@ -325,7 +325,6 @@ def auto_enrich_passenger_query(
     flight_mins = estimate_block_mins(origin, dest)
     det = generate_deterministic_telemetry(airline, flight_num, flight_date_str)
 
-    # Calibrated time-of-day congestion curve (realistic baseline for On-Time operations)
     if 5 <= dep_hour <= 9:
         base_rolling_delay, rolling_rate, base_turn = 3.5, 0.10, 75.0
     elif 10 <= dep_hour <= 14:
@@ -335,7 +334,6 @@ def auto_enrich_passenger_query(
     else:
         base_rolling_delay, rolling_rate, base_turn = 18.0, 0.28, 50.0
 
-    # Adjust slightly for hub size (smaller hubs like IND/FNT have lower congestion than ORD/EWR)
     hub_scale = 0.75 if hub_info["daily_vol"] < 400 else (1.15 if hub_info["daily_vol"] > 850 else 1.0)
     rolling_delay = max(1.5, round((base_rolling_delay * hub_scale) + det["congestion_jitter"], 1))
     rolling_rate = min(0.55, max(0.06, round(rolling_rate * hub_scale, 2)))
@@ -557,11 +555,12 @@ with ob3:
 st.markdown("<div style='height: 0.8rem;'></div>", unsafe_allow_html=True)
 
 # ==============================================================================
-# 2. DUAL-MODE NAVIGATION (Mode A: Passenger 3-Click | Mode B: Operations Radar)
+# 2. MULTI-MODE NAVIGATION (Mode A: Passenger | Mode B: Ops Radar | Mode C: Drift)
 # ==============================================================================
-mode_tab_a, mode_tab_b = st.tabs([
+mode_tab_a, mode_tab_b, mode_tab_c = st.tabs([
     "🧳 Mode A: Check My Flight (Passenger / Quick 3-Step Lookup)",
     "🗼 Mode B: Airline Operations Radar (ACARS Control Center)",
+    "📡 Mode C: Model Health & Data Drift Monitor",
 ])
 
 # ------------------------------------------------------------------------------
@@ -596,7 +595,6 @@ with mode_tab_a:
                 "Flight Number",
                 key="passenger_flight_num",
             )
-            # Ensure prefix always aligns if user types bare digits
             clean_fnum = p_flight_num.strip().upper()
             if clean_fnum.isdigit():
                 clean_fnum = f"{p_airline} {clean_fnum}"
@@ -748,119 +746,4 @@ with mode_tab_b:
     delay_ratio = float(base_df["delay_to_buffer_ratio"].iloc[0])
 
     utc_now = datetime.now(timezone.utc).strftime("%H:%M:%SZ")
-    verdict_str = "HIGH RISK" if base_prob > 0.35 else ("MODERATE RISK" if base_prob >= 0.20 else "NOMINAL / LOW RISK")
-    margin_alert = "TURNAROUND DEFICIT ALERT" if net_margin < 0 else "BUFFER NOMINAL"
-
-    st.markdown(
-        f"""
-        <div class="acars-ticker">
-            [{utc_now}] ACARS-MSG // FLT {base['flight_no']} ({origin} -&gt; {dest}) // TAIL: {base['tail']} // 
-            INBOUND +{prev_delay:.0f} MIN // {margin_alert} // AI VERDICT: {verdict_str}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    k1, k2, k3, k4 = st.columns(4)
-    with k1:
-        st.markdown(
-            f'<div class="kpi-box"><div class="kpi-title">Calibrated Delay Risk</div>'
-            f'<div class="kpi-num">{base_prob*100:.1f}%</div></div>',
-            unsafe_allow_html=True,
-        )
-    with k2:
-        if base_prob > 0.35:
-            badge_html = '<span class="tier-badge-high">HIGH RISK</span>'
-        elif base_prob >= 0.20:
-            badge_html = '<span class="tier-badge-mod">MODERATE RISK</span>'
-        else:
-            badge_html = '<span class="tier-badge-low">LOW RISK</span>'
-        st.markdown(
-            f'<div class="kpi-box"><div class="kpi-title">Operational Risk Tier</div>'
-            f'<div style="margin-top:0.25rem;">{badge_html}</div></div>',
-            unsafe_allow_html=True,
-        )
-    with k3:
-        m_color = "#ef4444" if net_margin < 0 else "#22c55e"
-        arrow = "↓" if net_margin < 0 else "↑"
-        st.markdown(
-            f'<div class="kpi-box"><div class="kpi-title">Ground Turnaround Margin</div>'
-            f'<div class="kpi-num" style="color:{m_color};">{net_margin:+.0f} mins {arrow}</div></div>',
-            unsafe_allow_html=True,
-        )
-    with k4:
-        st.markdown(
-            f'<div class="kpi-box"><div class="kpi-title">Inbound Delay Ratio</div>'
-            f'<div class="kpi-num">{delay_ratio:.2f}x</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    st.markdown("<div style='height: 0.9rem;'></div>", unsafe_allow_html=True)
-
-    col_left, col_right = st.columns([1.05, 1.15])
-    with col_left:
-        X_enc = pipeline.named_steps["preprocessor"].transform(base_df)
-        shap_vals = explainer.shap_values(X_enc)
-        flight_shap = shap_vals[1][0] if isinstance(shap_vals, list) else shap_vals[0]
-
-        shap_df = pd.DataFrame({
-            "Label": [BUSINESS_LABELS.get(c, c) for c in artifact["feature_cols"]],
-            "Value": [f"{base_df[c].iloc[0]:.2f}" if isinstance(base_df[c].iloc[0], float) else str(base_df[c].iloc[0]) for c in artifact["feature_cols"]],
-            "SHAP": flight_shap,
-            "AbsImpact": np.abs(flight_shap),
-        })
-        st.plotly_chart(create_shap_chart(shap_df), use_container_width=True)
-
-    with col_right:
-        st.plotly_chart(create_radar_map(origin, dest, base_prob), use_container_width=True)
-
-    st.markdown("#### 🗼 Tower Intervention Simulator")
-    sim_left, sim_right = st.columns([1.45, 1])
-
-    with sim_left:
-        b1, b2, b3, b4 = st.columns(4)
-        if b1.button("Express Ground Turnaround +15m", use_container_width=True):
-            st.session_state.intervention = "Express +15m"
-        if b2.button("Aircraft Tail Swap (No Inbound Delay)", use_container_width=True):
-            st.session_state.intervention = "Tail Swap"
-        if b3.button("Proactive Gate Buffer (+30m)", use_container_width=True):
-            st.session_state.intervention = "Gate +30m"
-        if b4.button("Reset Baseline", use_container_width=True):
-            st.session_state.intervention = "None"
-
-        sim_row = baseline_row.copy()
-        active_label = "No Intervention Selected (Click an action button above)"
-        if st.session_state.intervention == "Express +15m":
-            sim_row["turnaround"] += 15.0
-            active_label = "Active Intervention: Express Ground Turnaround (+15m)"
-        elif st.session_state.intervention == "Tail Swap":
-            sim_row["prev_delay"] = 0.0
-            active_label = "Active Intervention: Aircraft Tail Swap (Inbound Delay Eliminated)"
-        elif st.session_state.intervention == "Gate +30m":
-            sim_row["turnaround"] += 30.0
-            active_label = "Active Intervention: Proactive Gate & Crew Buffer (+30m)"
-
-        sim_df = build_feature_df(sim_row, artifact)
-        sim_prob = float(pipeline.predict_proba(sim_df)[0, 1])
-        st.caption(f"🛰️ {active_label}")
-
-    with sim_right:
-        delta_pct = (sim_prob - base_prob) * 100
-        sim_color = "#22c55e" if sim_prob < base_prob else "#f8fafc"
-        arrow_sim = "↓" if sim_prob < base_prob else ""
-        st.markdown(
-            f"""
-            <div class="sim-compare">
-                <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:0.35rem;">LIVE BEFORE / AFTER RISK SIMULATION</div>
-                <div style="font-size:1.65rem; font-weight:700;">
-                    <span style="color:#ef4444;">{base_prob*100:.1f}%</span>
-                    <span style="color:#64748b; margin:0 0.6rem;">→</span>
-                    <span style="color:{sim_color};">{arrow_sim} {sim_prob*100:.1f}%</span>
-                </div>
-                <div style="font-size:0.78rem; color:{sim_color}; margin-top:0.2rem;">
-                    Net Risk Change: {delta_pct:+.1f} percentage points
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    verdict_str = "HIGH RISK"

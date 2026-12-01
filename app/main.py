@@ -15,6 +15,7 @@ import pandas as pd
 import shap
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+from src.monitoring.drift import detect_dataset_drift
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODEL_PATH = PROJECT_ROOT / "models" / "flight_delay_models.joblib"
@@ -108,6 +109,34 @@ class BatchPredictionResponse(BaseModel):
     low_risk_count: int
     mean_delay_probability: float
     predictions: list[PredictionResponse]
+
+DEFAULT_DRIFT_NUM_COLS = [
+    "scheduled_flight_mins",
+    "origin_daily_flight_volume",
+    "origin_hourly_flight_volume",
+    "origin_rolling_3h_dep_delay",
+    "origin_rolling_3h_delay_rate",
+    "carrier_origin_hist_delay_rate",
+    "known_prev_aircraft_delay",
+    "scheduled_turnaround_mins",
+    "net_turnaround_buffer",
+    "delay_to_buffer_ratio",
+]
+
+DEFAULT_DRIFT_CAT_COLS = [
+    "operating_airline",
+    "origin",
+    "dest_grouped",
+    "dep_time_block",
+]
+
+
+class DriftRequest(BaseModel):
+    reference_flights: list[FlightRequest] = Field(..., min_length=5, description="Baseline training/reference flight records")
+    current_flights: list[FlightRequest] = Field(..., min_length=5, description="Recent production flight records")
+    numerical_features: list[str] = Field(default=DEFAULT_DRIFT_NUM_COLS)
+    categorical_features: list[str] = Field(default=DEFAULT_DRIFT_CAT_COLS)
+    alpha: float = Field(default=0.05, gt=0.0, lt=1.0)
 
 
 FEATURE_LABELS = {
@@ -254,4 +283,20 @@ def predict_batch(flights: list[FlightRequest]):
         low_risk_count=low_c,
         mean_delay_probability=round(mean_p, 4),
         predictions=results,
+    )
+
+@app.post("/monitoring/drift", tags=["Monitoring"])
+def check_data_drift(payload: DriftRequest):
+    if "pipeline" not in ml_state:
+        raise HTTPException(status_code=503, detail="Model pipeline not initialized.")
+
+    ref_df = pd.DataFrame([build_feature_row(f) for f in payload.reference_flights])
+    cur_df = pd.DataFrame([build_feature_row(f) for f in payload.current_flights])
+
+    return detect_dataset_drift(
+        reference_df=ref_df,
+        current_df=cur_df,
+        numerical_features=payload.numerical_features,
+        categorical_features=payload.categorical_features,
+        alpha=payload.alpha,
     )
